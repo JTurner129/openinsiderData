@@ -804,5 +804,15 @@ test('model portfolio: skips spin-offs marked not genuine and needs fund prices'
   assert.equal(L.modelPortfolio(pipe, {}, { GBPUSD: prices.GBPUSD }, days, 8, '2026-01-06'), null);
 });
 
+test('spend-down matches the retirement forecast formula and empties the pot at the assumed growth', () => {
+  const w = L.spendDownAmt(100000, 40, 0.05);
+  near(w, 5550.5, 0.5, 'first-year amount');
+  let bal = 100000;
+  for (let t = 0; t < 40; t++) { const x = L.spendDownAmt(bal, 40 - t, 0.05); near(x, w, 1e-6, 'flat at 5%'); bal = (bal - x) * 1.05; }
+  near(bal, 0, 1e-6, 'ends at zero');
+  assert.ok(L.spendDownAfter(100000, 40, 0.05, -0.2) < w && L.spendDownAfter(100000, 40, 0.05, 0.25) > w);
+  near(L.spendDownAmt(1200, 12, 0), 100, 1e-9); assert.equal(L.spendDownAmt(0, 10, 0.05), 0);
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

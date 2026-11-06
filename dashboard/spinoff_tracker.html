@@ -437,6 +437,18 @@ a svg{width:12px;height:12px;vertical-align:-1px;margin-left:2px}
         <div id="chartTable" class="tablewrap"></div>
       </details>
     </div>
+    <div class="panel block">
+      <h2 class="sec">Spend-down income</h2>
+      <p class="sub">What you could live on if you moved the money into the S&amp;P 500 fund now and spent it down: each year take the amount that would run the pot to £0 over the years left, assuming it grows 5% a year after inflation. Same rule as your retirement forecast.</p>
+      <form class="form" id="sdForm" novalidate style="margin-top:12px">
+        <div class="frow">
+          <div class="field"><label for="sdPot">Pot (£)</label><input type="text" inputmode="decimal" id="sdPot" autocomplete="off" placeholder="e.g. 20,000"><span class="hint" id="sdPotHint"></span></div>
+          <div class="field"><label for="sdYears">Years it must last</label><input type="number" id="sdYears" min="1" max="70" step="1" inputmode="numeric" value="40"></div>
+        </div>
+        <div class="field"><label for="sdGrowth">Growth after inflation (% a year)</label><input type="number" id="sdGrowth" min="0" max="10" step="0.5" inputmode="decimal" value="5"></div>
+      </form>
+      <div id="sdOut" style="margin-top:12px"></div>
+    </div>
     <div class="block">
       <h2 class="sec">Closed spin-offs</h2>
       <div id="perfStats"></div>
@@ -1605,6 +1617,18 @@ a svg{width:12px;height:12px;vertical-align:-1px;margin-left:2px}
     };
   }
 
+  /* ---------------- spend-down ----------------
+     Same rule as the retirement forecast: each year take the payment that would empty the pot over the years
+     left if it grew at g a year after inflation, taken at the start of the year. Recalculated every year. */
+  function spendDownAmt(bal, n, g) {
+    if (!(bal > 0) || !(n >= 1)) return 0;
+    if (n <= 1) return bal;
+    if (Math.abs(g) < 1e-9) return bal / n;
+    return bal * g / ((1 - Math.pow(1 + g, -n)) * (1 + g));
+  }
+  /* income in year 2 if year 1's return is r instead of g */
+  function spendDownAfter(pot, n, g, r) { var w = spendDownAmt(pot, n, g); return spendDownAmt((pot - w) * (1 + r), n - 1, g); }
+
   root.SpinLogic = {
     HOLD_DAYS: HOLD_DAYS, DEFAULTS: DEFAULTS, FUNDS: FUNDS, TICKER_RE: TICKER_RE, DUST: DUST, MIN_DATE: MIN_DATE,
     SLICE_MIN: SLICE_MIN, SLICE_MAX: SLICE_MAX, RISK_LEVELS: RISK_LEVELS, riskLevel: riskLevel, validSlice: validSlice, validStoredSlice: validStoredSlice,
@@ -1616,7 +1640,7 @@ a svg{width:12px;height:12px;vertical-align:-1px;margin-left:2px}
     normSeries: normSeries, priceOn: priceOn, cleanTrades: cleanTrades, cleanDeposits: cleanDeposits, normSettings: normSettings,
     buildEvents: buildEvents, indexPot: indexPot, stepAt: stepAt, benchTimeline: benchTimeline, spinValueGBP: spinValueGBP,
     positions: positions, sellDateFor: sellDateFor, xirr: xirr, fundingPlan: fundingPlan, computeAll: computeAll,
-    modelPortfolio: modelPortfolio, MODEL_START: MODEL_START,
+    modelPortfolio: modelPortfolio, MODEL_START: MODEL_START, spendDownAmt: spendDownAmt, spendDownAfter: spendDownAfter,
     fmtMoney: fmtMoney, fmtPct: fmtPct, fmtPts: fmtPts, fmtShares: fmtShares, fmtCompact: fmtCompact, parseAmount: parseAmount,
     cleanTicker: cleanTicker, validateTrade: validateTrade, validateDeposit: validateDeposit, recordsCSV: recordsCSV
   };
@@ -1828,6 +1852,7 @@ a svg{width:12px;height:12px;vertical-align:-1px;margin-left:2px}
     renderToday(D);
     renderPerformance(D);
     renderModel(D);
+    renderSpendDown(D);
     renderSpinoffs(D);
     renderRecords(D);
     restoreOpen(keep);
@@ -2335,6 +2360,24 @@ a svg{width:12px;height:12px;vertical-align:-1px;margin-left:2px}
     });
     box.textContent = ''; add(box, svg);
   }
+  var sdTouched = false;
+  function renderSpendDown(D) {
+    var potEl = $('sdPot'); if (!potEl) return;
+    var acct = D && D.account && D.account.value > 0 ? D.account.value : null;
+    if (!sdTouched && acct && !potEl.value) potEl.value = Math.round(acct).toLocaleString('en-GB');
+    $('sdPotHint').textContent = acct ? 'Your account is worth ' + money(acct, { dp: 0 }) + ' now.' : 'Log a deposit and this fills in with your account value.';
+    var pot = L.parseAmount(potEl.value), n = Math.round(+$('sdYears').value), g = (+$('sdGrowth').value) / 100;
+    if (!(pot > 0) || !(n >= 1 && n <= 70) || !(g >= 0 && g <= 0.1)) { fill('sdOut', h('p', { class: 'empty', text: 'Enter a pot, how many years it must last, and a growth rate from 0 to 10%.' })); return; }
+    var w = L.spendDownAmt(pot, n, g);
+    var down = n > 1 ? L.spendDownAfter(pot, n, g, -0.2) : null, up = n > 1 ? L.spendDownAfter(pot, n, g, 0.25) : null;
+    fill('sdOut', [
+      h('div', { class: 'stats stats--3' },
+        stat('A year', money(w, { dp: 0 })), stat('A month', money(w / 12, { dp: 0 })), stat('Total over ' + n + ' years', money(w * n, { dp: 0 }), 'if growth is exactly ' + (g * 100).toFixed(1).replace(/\.0$/, '') + '%')),
+      h('p', { class: 'small fg2', style: 'margin:10px 0 0' }, 'In today’s money. If the fund grows exactly as assumed, this stays the same every year and the pot reaches £0 after ' + n + ' years. Real markets don’t, so it is recalculated each year from what is left' +
+        (down ? ': after a 20% fall next year’s income would be about ' + money(down, { dp: 0 }) + ', after a 25% rise about ' + money(up, { dp: 0 }) + '.' : '.')),
+      h('p', { class: 'small muted', style: 'margin:6px 0 0' }, 'Income is taken at the start of each year. No tax inside an ISA. For bad-luck and good-luck ranges, use the retirement forecast.')
+    ]);
+  }
   function renderPerformance(D) {
     var hd = D.head;
     $('chartAsOf').textContent = D.asOf && D.series && D.series.account.some(function (v) { return v != null; }) ? 'to ' + L.fmtDate(D.asOf, { year: true }) : '';
@@ -2767,6 +2810,8 @@ a svg{width:12px;height:12px;vertical-align:-1px;margin-left:2px}
   }
 
   function initForms() {
+    ['sdPot', 'sdYears', 'sdGrowth'].forEach(function (id) { $(id).addEventListener('input', function () { if (id === 'sdPot') sdTouched = true; renderSpendDown(S.D); }); });
+    $('sdForm').addEventListener('submit', function (e) { e.preventDefault(); });
     /* deposit */
     $('depForm').addEventListener('submit', function (e) {
       e.preventDefault();
