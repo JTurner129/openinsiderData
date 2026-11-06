@@ -1628,6 +1628,34 @@ a svg{width:12px;height:12px;vertical-align:-1px;margin-left:2px}
   }
   /* income in year 2 if year 1's return is r instead of g */
   function spendDownAfter(pot, n, g, r) { var w = spendDownAmt(pot, n, g); return spendDownAmt((pot - w) * (1 + r), n - 1, g); }
+  /* Possible futures, as in the retirement forecast: S&P 500 total return and US inflation 1976-2025
+     (Damodaran, NYU Stern; BLS), stitched together from random 5-year stretches, 2,000 futures, fixed seed.
+     Real return = (1 + nominal - fee) / (1 + inflation) - 1 - shift. */
+  var SD_SP = [23.83,-6.98,6.51,18.52,31.74,-4.70,20.42,22.34,6.15,31.24,18.49,5.81,16.54,31.48,-3.06,30.23,7.49,9.97,1.33,37.20,22.68,33.10,28.34,20.89,-9.03,-11.85,-21.97,28.36,10.74,4.83,15.61,5.48,-36.55,25.94,14.82,2.10,15.89,32.15,13.52,1.38,11.77,21.61,-4.23,31.21,18.02,28.47,-18.04,26.06,24.88,17.78];
+  var SD_CPI = [4.9,6.7,9.0,13.3,12.5,8.9,3.8,3.8,3.9,3.8,1.1,4.4,4.4,4.6,6.1,3.1,2.9,2.7,2.7,2.5,3.3,1.7,1.6,2.7,3.4,1.6,2.4,1.9,3.3,3.4,2.5,4.1,0.1,2.7,1.5,3.0,1.7,1.5,0.8,0.7,2.1,2.1,1.9,2.3,1.4,7.0,6.5,3.4,2.9,2.7];
+  function sdRng(seed) { return function () { seed |= 0; seed = seed + 0x6D2B79F5 | 0; var t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function sdQuantile(sorted, p) { var i = (sorted.length - 1) * p, lo = Math.floor(i), hi = Math.ceil(i); return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo); }
+  function spendDownRange(pot, n, g, opt) {
+    opt = opt || {};
+    var fee = opt.fee == null ? 0.002 : opt.fee, shift = opt.shift == null ? 0.01 : opt.shift, N = opt.n || 2000;
+    var NY = SD_SP.length, rr = [];
+    for (var i = 0; i < NY; i++) rr.push((1 + SD_SP[i] / 100 - fee) / (1 + SD_CPI[i] / 100) - 1 - shift);
+    var r = sdRng(opt.seed || 20261030), avgs = [], mins = [], lates = [];
+    for (var k = 0; k < N; k++) {
+      var bal = pot, tot = 0, mn = Infinity, late = 0, idx = [];
+      for (var t0 = 0; t0 < n; t0 += 5) { var s = Math.floor(r() * NY); for (var j = 0; j < 5 && t0 + j < n; j++) idx.push((s + j) % NY); }
+      for (var t = 0; t < n; t++) {
+        var w = Math.min(spendDownAmt(bal, n - t, g), bal);
+        tot += w; if (w < mn) mn = w; if (t === n - 1) late = w;
+        bal = Math.max(0, (bal - w) * (1 + rr[idx[t]]));
+      }
+      avgs.push(tot / n); mins.push(mn); lates.push(late);
+    }
+    var srt = function (a) { return a.slice().sort(function (x, y) { return x - y; }); };
+    var A = srt(avgs), M = srt(mins), Z = srt(lates);
+    var three = function (s) { return { bad: sdQuantile(s, 0.1), typical: sdQuantile(s, 0.5), good: sdQuantile(s, 0.9) }; };
+    return { avg: three(A), min: three(M), last: three(Z), futures: N };
+  }
 
   root.SpinLogic = {
     HOLD_DAYS: HOLD_DAYS, DEFAULTS: DEFAULTS, FUNDS: FUNDS, TICKER_RE: TICKER_RE, DUST: DUST, MIN_DATE: MIN_DATE,
@@ -1640,7 +1668,7 @@ a svg{width:12px;height:12px;vertical-align:-1px;margin-left:2px}
     normSeries: normSeries, priceOn: priceOn, cleanTrades: cleanTrades, cleanDeposits: cleanDeposits, normSettings: normSettings,
     buildEvents: buildEvents, indexPot: indexPot, stepAt: stepAt, benchTimeline: benchTimeline, spinValueGBP: spinValueGBP,
     positions: positions, sellDateFor: sellDateFor, xirr: xirr, fundingPlan: fundingPlan, computeAll: computeAll,
-    modelPortfolio: modelPortfolio, MODEL_START: MODEL_START, spendDownAmt: spendDownAmt, spendDownAfter: spendDownAfter,
+    modelPortfolio: modelPortfolio, MODEL_START: MODEL_START, spendDownAmt: spendDownAmt, spendDownAfter: spendDownAfter, spendDownRange: spendDownRange,
     fmtMoney: fmtMoney, fmtPct: fmtPct, fmtPts: fmtPts, fmtShares: fmtShares, fmtCompact: fmtCompact, parseAmount: parseAmount,
     cleanTicker: cleanTicker, validateTrade: validateTrade, validateDeposit: validateDeposit, recordsCSV: recordsCSV
   };
@@ -2372,11 +2400,27 @@ a svg{width:12px;height:12px;vertical-align:-1px;margin-left:2px}
     var down = n > 1 ? L.spendDownAfter(pot, n, g, -0.2) : null, up = n > 1 ? L.spendDownAfter(pot, n, g, 0.25) : null;
     fill('sdOut', [
       h('div', { class: 'stats stats--3' },
-        stat('A year', money(w, { dp: 0 })), stat('A month', money(w / 12, { dp: 0 })), stat('Total over ' + n + ' years', money(w * n, { dp: 0 }), 'if growth is exactly ' + (g * 100).toFixed(1).replace(/\.0$/, '') + '%')),
+        stat('This year', money(w, { dp: 0 })), stat('A month this year', money(w / 12, { dp: 0 })), stat('Total over ' + n + ' years', money(w * n, { dp: 0 }), 'if growth is exactly ' + (g * 100).toFixed(1).replace(/\.0$/, '') + '%')),
       h('p', { class: 'small fg2', style: 'margin:10px 0 0' }, 'In today’s money. If the fund grows exactly as assumed, this stays the same every year and the pot reaches £0 after ' + n + ' years. Real markets don’t, so it is recalculated each year from what is left' +
         (down ? ': after a 20% fall next year’s income would be about ' + money(down, { dp: 0 }) + ', after a 25% rise about ' + money(up, { dp: 0 }) + '.' : '.')),
-      h('p', { class: 'small muted', style: 'margin:6px 0 0' }, 'Income is taken at the start of each year. No tax inside an ISA. For bad-luck and good-luck ranges, use the retirement forecast.')
+      sdRangeTable(pot, n, g),
+      h('p', { class: 'small muted', style: 'margin:6px 0 0' }, 'Income is taken at the start of each year. No tax inside an ISA.')
     ]);
+  }
+  var sdCache = { key: '', node: null };
+  function sdRangeTable(pot, n, g) {
+    var key = [Math.round(pot), n, g].join('|');
+    if (sdCache.key === key && sdCache.node) return sdCache.node;
+    var R = L.spendDownRange(pot, n, g);
+    var row = function (label, o) { return h('tr', null, h('th', { scope: 'row', text: label }), h('td', { text: money(o.bad, { dp: 0 }) }), h('td', { class: 'you', text: money(o.typical, { dp: 0 }) }), h('td', { text: money(o.good, { dp: 0 }) })); };
+    var node = h('div', { style: 'margin-top:14px' },
+      h('h3', { class: 'lbl', style: 'margin:0 0 6px' }, 'Over the whole ' + n + ' years, a year'),
+      h('div', { class: 'tablewrap' }, h('table', { class: 'cmp' },
+        h('thead', null, h('tr', null, h('th', { scope: 'col' }, h('span', { class: 'vh' }, 'Measure')), h('th', { scope: 'col', text: 'Bad luck' }), h('th', { scope: 'col', text: 'Typical' }), h('th', { scope: 'col', text: 'Good luck' }))),
+        h('tbody', null, row('Average income', R.avg), row('Lowest single year', R.min), row('Final year', R.last)))),
+      h('p', { class: 'small muted', style: 'margin:6px 0 0' }, 'From ' + R.futures.toLocaleString('en-GB') + ' possible futures built from real S&P 500 history (1976–2025), as in your retirement forecast, with share returns 1% a year lower than history and a 0.2% fund fee. Bad luck: 9 in 10 futures did better. Good luck: 1 in 10 did better. In today’s money.'));
+    sdCache = { key: key, node: node };
+    return node;
   }
   function renderPerformance(D) {
     var hd = D.head;

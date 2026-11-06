@@ -814,5 +814,12 @@ test('spend-down matches the retirement forecast formula and empties the pot at 
   near(L.spendDownAmt(1200, 12, 0), 100, 1e-9); assert.equal(L.spendDownAmt(0, 10, 0.05), 0);
 });
 
+test('spend-down range: ordered, first year is the floor of the good-luck lowest year, deterministic', () => {
+  const R = L.spendDownRange(100000, 40, 0.05), R2 = L.spendDownRange(100000, 40, 0.05);
+  for (const k of ['avg', 'min', 'last']) assert.ok(R[k].bad <= R[k].typical && R[k].typical <= R[k].good, k);
+  assert.ok(R.min.good <= L.spendDownAmt(100000, 40, 0.05) + 1e-6);
+  near(R.avg.typical, R2.avg.typical, 1e-9, 'same seed, same answer');
+});
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
