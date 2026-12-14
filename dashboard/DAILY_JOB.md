@@ -75,6 +75,18 @@ For each `/tmp/spin/out/writes_N.json` in order, call ArtifactData `batch` with 
 file's JSON array, exactly as written. If a batch is refused because a version changed, redo step 5 once
 and write again.
 
+## 6b. Update the iPhone widget
+
+```bash
+mkdir -p /tmp/spin/widget && cp -r /tmp/spin/db/checks /tmp/spin/out/docs/ 2>/dev/null; [ -f /tmp/spin/out/docs/market/pipeline.json ] || cp /tmp/spin/db/market/pipeline.json /tmp/spin/out/docs/market/
+cd /home/user/openinsiderdata/dashboard && node widget_data.mjs /tmp/spin/out/docs /tmp/spin/widget/data.json
+```
+
+If that wrote the file, publish ONLY `data.json` to the owner's widget artifact
+https://claude.ai/artifact/Rt2x16CFHHL4SGRF1hXthi with the Artifact tool: `url` that link, `file_path`
+`/tmp/spin/widget/data.json`, `root` `/tmp/spin/widget`. Send no other file and no other field. If the
+tool refuses, note it in the final message and go on. If `widget_data.mjs` failed, skip this step.
+
 ## 7. Notify
 
 Read `/tmp/spin/out/alerts.json`.
