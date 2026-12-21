@@ -25,7 +25,24 @@ import pandas as pd
 
 from .index_deletions import norm, read_daily
 
-HAND = {}  # SDC target name -> 'gvkey_iid', or None to drop
+HAND = {  # SDC target name -> 'gvkey_iid' (mostly since renamed), or None to drop; all fixed before any return was computed
+    'Promus Cos Inc': '020423_01', 'Unitrin Inc(Teledyne Inc)': '021503_01', 'Chicago Milwaukee-RE Ppty': '022544_01',
+    'Keene Corp(Bairnco Corp)': '022978_01', 'Alliant Techsystems': '023220_01', 'ESCO Electronics Corp': '023224_01',
+    'Allied Advisory Inc': '023520_01', 'Collins Foods Inc': '023769_01', 'Tejas Power Corp,E-Z Serve': '023778_01',
+    'Lawyers Title Insurance Co': '024503_01', 'Whittaker Bioproducts Inc': '024667_01',
+    'Cellular Commun of Puerto Rico': '024979_01', 'GFC Financial Corp': '025061_01', 'GK Technologies Inc': '025405_01',
+    'FM Properties Inc': '025462_01', 'INDRESCO Inc': '025647_01', 'ACX Technologies Inc': '026008_01',
+    'Silver King Communications Inc': '026061_01', 'Alltrista Corp(Ball Corp)': '027980_01',
+    'Anika Research Inc': '028209_01', 'DOVatron International': '028305_01', 'Phillips & Jacobs Inc': '028623_01',
+    'Mental Health Management Inc': '028786_01', 'Marriott International Inc': '028930_01',
+    'Litton Industries-Western Atla': '029849_01', 'McMoRan Oil & Gas Co': '030234_01',
+    'Harris-Computer Systems Div': '030760_01', 'National Gaming Corp': '031058_01',
+    'Knogo North America Inc(Knogo)': '031285_01', 'Republic Environmental Sys Inc': '031752_01',
+    'US Industries Inc': '061534_01', 'TransPro Inc(Allen Group Inc)': '061376_01',
+    'Transport Holdings(Travelers)': '061384_01', 'ITT Hartford Grp Inc(ITT Corp)': '061739_01',
+    'ITT Destinations Inc': '061738_01',
+    # the parent itself, wrong company with no right one in the window, or a tracking stock (no company was spun off)
+    'AdvaCare Network Services Inc': None, 'Ramsay Managed Care Inc': None, 'Pittston Minerals Group': None}
 
 
 def events(src):
@@ -68,3 +85,31 @@ def match(ev, src):
     ev = ev.join(r)
     ev.loc[ev.gvkey.notna() & ev.duplicated(['gvkey']), 'gvkey'] = None
     return ev
+
+
+def index_tr():
+    import yfinance as yf
+    h = yf.Ticker('^SP500TR').history(start='1989-12-01', end='1997-12-31', auto_adjust=False)['Close']
+    h.index = h.index.tz_localize(None).normalize()
+    return pd.DataFrame({'open': h, 'close': h})
+
+
+def run(src, results):
+    from .index_deletions import book, clustered, stats, trades
+    ix = index_tr()
+    m = match(events(src), src)
+    m = m[m.gvkey.notna()].assign(date=lambda x: pd.to_datetime(x.date), eff_date=lambda x: x.eff)
+    T, paths = trades(m, src, ix, 252, '1990q1', '1997q2', at_close=True)
+    ok = T[T.status == 'ok']
+    mon = ok.entry.dt.to_period('M').astype(str)
+    r, n = book(paths, ix, ok.entry.min(), ok.exit.max())
+    b = ix.close.pct_change().loc[r.index].fillna(0)
+    c, s, dd = stats(r)
+    bc, bs, bd = stats(b)
+    w = ok.ex.sort_values(ascending=False)
+    out = {'n': len(ok), 'mean excess': ok.ex.mean(), 'median': ok.ex.median(), 'beat index': (ok.ex > 0).mean(),
+           't': clustered(ok.ex, mon), 'mean without 5 best': w.iloc[5:].mean(), 'sd': ok.ex.std(), 'book CAGR': c,
+           'index CAGR': bc, 'book Sharpe': s, 'index Sharpe': bs, 'book max DD': dd, 'index max DD': bd,
+           'avg positions': n[n > 0].mean(), 'mean raw return': ok.ret.mean()}
+    pd.DataFrame([out]).to_csv(results / 'spinoffs_1990_95.csv', index=False)
+    return T, paths, out
