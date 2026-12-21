@@ -160,11 +160,11 @@ def clustered(x, g):
     return x.mean() / (np.sqrt((s ** 2).sum()) / len(x))
 
 
-def trades(ev, src, spy, hold):
+def trades(ev, src, spy, hold, lo='2006q4', hi='2026q4', at_close=False):
     """One row per tradeable removal, plus its daily growth of 1 from entry (after costs)."""
     keys = __import__('pyarrow').array(sorted(set(ev.gvkey.dropna())), type='string')
     d = read_daily(src, keys, ['gvkey', 'iid', 'datadate', 'prccd', 'prcod', 'prchd', 'prcld', 'cshtrd', 'ajexdi',
-                               'trfd', 'exchg'], '2006q4', '2026q4')
+                               'trfd', 'exchg'], lo, hi)
     d['date'] = pd.to_datetime(d['datadate'])
     for c in ('prccd', 'prcod', 'prchd', 'prcld', 'cshtrd', 'ajexdi', 'trfd', 'exchg'):
         d[c] = pd.to_numeric(d[c], errors='coerce').astype(float)
@@ -191,7 +191,7 @@ def trades(ev, src, spy, hold):
             out.append({'i': i, 'status': why})
             continue
         f = g.trfd.replace(0, np.nan).ffill().bfill().fillna(1) / g.ajexdi.replace(0, np.nan).ffill().bfill().fillna(1)
-        c, o = g.prccd * f, (g.prcod * f).fillna(g.prccd * f)
+        c, o = g.prccd * f, (g.prccd * f if at_close else (g.prcod * f).fillna(g.prccd * f))
         fp = f.loc[pre.index]
         sp = np.nanmedian(corwin_schultz((pre.prchd * fp).values, (pre.prcld * fp).values, (pre.prccd * fp).values))
         one = (sp if np.isfinite(sp) else 0.01) / 2 + FX
