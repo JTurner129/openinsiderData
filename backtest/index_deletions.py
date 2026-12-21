@@ -12,6 +12,10 @@ compustat_index_members.parquet cannot be used: WRDS gave us only the CURRENT me
 Matching: removed name (and ticker) to a Compustat company that traded on the effective date with a market cap of
 at least $100M in the 30 days before; best name match, similarity >= 0.80, or same ticker and similarity >= 0.50.
 Unmatched names are listed, never guessed.
+Amended before any return was computed: the automatic match was reviewed by name and HAND corrects it (wrong or missing
+companies, mostly since renamed). HAND = None drops lines that were no forced sale: a share class (Comcast K), or a
+company that stayed in the index under another line (Kraft/Mondelez, Alcoa/Arconic, DuPont, Willis), or that was
+absorbed by a merger. One event per company and date.
 Entry: open 21 trading days after the effective date (same as the spin-off rule). Tradeable: last close >= $1 and
 average daily dollar volume >= $100K over the prior 20 days. Companies removed because they were bought stop trading
 and drop out here. Costs: Corwin-Schultz half-spread + 0.15% FX, each way. If a stock dies for a performance reason
@@ -41,6 +45,24 @@ LOG = get_logger('index_deletions')
 START, END, FX, DELAY = '2007-01-01', '2025-10-14', 0.0015, 21
 STOP = set('inc corp co cos holdings holding group ltd the company companies corporation plc llc incorporated limited '
            'lp trust cl class a b new old com'.split())
+
+
+HAND = {  # (ticker, year) -> gvkey, or None to drop
+    ('ABK', 2008): '024287', ('FRE', 2008): '015208', ('FNM', 2008): '004601', ('CBE', 2009): '003497',
+    ('CBE', 2012): '003497', ('TEL', 2009): '177267', ('COV', 2009): '177264', ('COV', 2015): '177264',
+    ('ODP', 2010): '014624', ('RSH', 2011): '010332', ('WFR', 2011): '060992', ('SLE', 2012): '009411',
+    ('DV', 2012): '003905', ('FII', 2013): '066731', ('SAI', 2013): '165123', ('JCP', 2013): '008446',
+    ('JDSU', 2013): '029241', ('CLF', 2014): '003107', ('SLM', 2014): '020430', ('RDC', 2014): '009258',
+    ('NBR', 2015): '001661', ('WIN', 2015): '174490', ('ATI', 2015): '010405', ('NE', 2015): '011925',
+    ('CSC', 2015): '003336', ('CNX', 2016): '120093', ('ESV', 2016): '002270', ('OI', 2016): '008215',
+    ('ENDP', 2017): '063645', ('FTR', 2017): '135484', ('YHOO', 2017): '062634', ('RIG', 2017): '028338',
+    ('MNK', 2017): '018086', ('SIG', 2018): '015520', ('WYN', 2018): '174729', ('PCG', 2019): '008264',
+    ('CPRI', 2020): '198058', ('ADS', 2020): '143974', ('AIV', 2020): '030490', ('FTI', 2021): '030923',
+    ('HFC', 2021): '005667', ('PRGO', 2021): '024782', ('FBHS', 2022): '188255', ('SIVB', 2023): '017120',
+    ('KFT', 2012): None, ('HNZ', 2013): None, ('CMCSK', 2015): None, ('GMCR', 2016): None, ('CCE', 2016): None,
+    ('GAS', 2016): None, ('TYC', 2016): None, ('AA', 2016): None, ('DD', 2017): None, ('DOW', 2017): None,
+    ('DWDP', 2019): None, ('ARNC', 2020): None, ('AGN', 2020): None, ('WLTW', 2022): None, ('DISCK', 2022): None,
+    ('DISCA', 2022): None}
 
 
 def norm(s):
@@ -86,7 +108,7 @@ def match(ev, src):
     se = pd.read_parquet(src / 'compustat_security.parquet', columns=['gvkey', 'iid', 'tic']).astype(str)
     names, tics = dict(zip(co.gvkey, co.conm.map(norm))), {}
     for g, t in zip(se.gvkey, se.tic):
-        tics.setdefault(g, set()).add(t.split('.')[0])
+        tics.setdefault(g, set()).add(str(t).split('.')[0])
     ev = ev.assign(q=ev.date.sub(pd.Timedelta(days=1)).dt.to_period('Q').astype(str).str.lower())
     rows = []
     for q, E in ev.groupby('q'):
@@ -103,6 +125,12 @@ def match(ev, src):
             w = w[w.cap >= 1e8]
             n = norm(e['name'])
             best = (0, None, None)
+            if (e.tic, e.date.year) in HAND:
+                h = HAND[(e.tic, e.date.year)]
+                k = w[w.gvkey == h].sort_values('dv', ascending=False) if h else w.iloc[:0]
+                rows.append((i, h if len(k) else None, k.iid.iloc[0] if len(k) else None, names.get(h, ''),
+                             9 if len(k) else 0))
+                continue
             for g, k in w.sort_values('dv', ascending=False).groupby('gvkey', sort=False):
                 c = names.get(g, '')
                 s = difflib.SequenceMatcher(None, n, c).ratio()
@@ -113,7 +141,10 @@ def match(ev, src):
                     best = (s + 0.3 * same, g, k.iid.iloc[0])
             rows.append((i, best[1], best[2], names.get(best[1], ''), round(best[0], 2)))
     r = pd.DataFrame(rows, columns=['i', 'gvkey', 'iid', 'cs_name', 'score']).set_index('i')
-    return ev.join(r)
+    ev = ev.join(r)
+    dup = ev.gvkey.notna() & ev.duplicated(['gvkey', 'date'])
+    ev.loc[dup, 'gvkey'] = None
+    return ev
 
 
 def spy_prices():
