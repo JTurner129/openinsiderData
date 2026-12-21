@@ -370,6 +370,9 @@ def final_bar_dates(today, now=None):
     return us, lse, lon.date()
 
 
+BAD_CLOSE = 0.03   # a daily fund close this far from the same day's last intraday price is treated as wrong
+
+
 def fill_recent_closes(daily, intraday, until):
     """Yahoo often publishes an LSE fund's daily close a day late. Add the missing days after the last daily
     close, up to `until`, from the day's last intraday price (Close of the last bar). Both are Series of prices;
@@ -379,9 +382,16 @@ def fill_recent_closes(daily, intraday, until):
     last = daily.index.max() if len(daily) else None
     idx = intraday.index.tz_convert(LONDON) if getattr(intraday.index, 'tz', None) is not None else intraday.index
     per_day = intraday.dropna().groupby(pd.DatetimeIndex(idx).normalize().tz_localize(None)).last()
-    extra = per_day[(per_day.index > (last if last is not None else pd.Timestamp.min))
-                    & (per_day.index <= pd.Timestamp(until))]
-    return pd.concat([daily, extra]).sort_index() if len(extra) else daily
+    per_day = per_day[per_day.index <= pd.Timestamp(until)]
+    out = daily.copy()
+    # Yahoo sometimes publishes a wrong daily close for an LSE fund (e.g. EQQQ 669.54 for 528.76 on 2026-12-18).
+    # Where the day's last intraday price exists and differs by more than 3%, the intraday price wins.
+    common = out.index.intersection(per_day.index)
+    bad = [d for d in common if per_day[d] > 0 and abs(out[d] / per_day[d] - 1) > BAD_CLOSE]
+    for d in bad:
+        out[d] = per_day[d]
+    extra = per_day[per_day.index > (last if last is not None else pd.Timestamp.min)]
+    return pd.concat([out, extra]).sort_index() if len(extra) else out
 
 
 def fix_pence_glitches(s):
@@ -914,8 +924,8 @@ def scan(out, db=None, years=2, today=None, trigger_id=None, next_check=NEXT_CHE
                                                                     else ''))
             continue
         daily = h[col].dropna()
-        if len(daily) and daily.index.max() < pd.Timestamp(lse_cut):
-            try:   # the daily close is late: take the day's last intraday price instead
+        if len(daily):
+            try:   # check the last days against the intraday prices: fills a late close and replaces a wrong one
                 ih = yf_intraday(sym)
                 daily = fill_recent_closes(daily, ih['Close'] if len(ih) else None, lse_cut)
             except Exception as e:  # noqa: BLE001 - a fallback; the daily data still stands

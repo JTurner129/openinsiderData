@@ -989,3 +989,13 @@ def test_fill_recent_closes_adds_late_lse_days_from_intraday():
     assert list(out.index.strftime('%Y-%m-%d')) == ['2026-10-20', '2026-10-21']   # 22 Oct is not final yet
     assert out.iloc[-1] == 111.94                                                 # last bar of the day
     assert fill_recent_closes(daily, None, '2026-10-21') is daily
+
+
+def test_fill_recent_closes_replaces_a_wrong_daily_close():
+    import pandas as pd
+    from spinoff_tracker import fill_recent_closes
+    daily = pd.Series([52055.0, 66954.23], index=pd.DatetimeIndex(['2026-12-17', '2026-12-18']))
+    idx = pd.DatetimeIndex(['2026-12-17 16:00', '2026-12-18 16:00'], tz='Europe/London')
+    out = fill_recent_closes(daily, pd.Series([52013.0, 52876.0], index=idx), '2026-12-18')
+    assert out['2026-12-18'] == 52876.0          # the bad close is replaced
+    assert out['2026-12-17'] == 52055.0          # within 3%: the daily close stays
