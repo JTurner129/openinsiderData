@@ -353,9 +353,9 @@ class Fetcher:
 
 
 def yf_intraday(symbol):
-    """The last five days of 30-minute bars (used only to fill a late daily close)."""
+    """About 60 days of 30-minute bars, the most Yahoo keeps (used to fill or correct daily closes)."""
     import yfinance as yf
-    return yf.Ticker(symbol).history(period='5d', interval='30m', auto_adjust=False)
+    return yf.Ticker(symbol).history(period='60d', interval='30m', auto_adjust=False)
 
 
 def final_bar_dates(today, now=None):
@@ -374,12 +374,12 @@ BAD_CLOSE = 0.03   # a daily fund close this far from the same day's last intrad
 
 
 def fill_recent_closes(daily, intraday, until):
-    """Yahoo often publishes an LSE fund's daily close a day late. Add the missing days after the last daily
-    close, up to `until`, from the day's last intraday price (Close of the last bar). Both are Series of prices;
+    """Yahoo often publishes an LSE fund's daily close a day late, or skips a day. Add the days missing after
+    the first daily close, up to `until`, from the day's last intraday price (Close of the last bar). Both are Series of prices;
     `intraday` is indexed by tz-aware or naive timestamps. Returns the daily series, extended."""
     if intraday is None or len(intraday) == 0:
         return daily
-    last = daily.index.max() if len(daily) else None
+    first = daily.index.min() if len(daily) else pd.Timestamp.min
     idx = intraday.index.tz_convert(LONDON) if getattr(intraday.index, 'tz', None) is not None else intraday.index
     per_day = intraday.dropna().groupby(pd.DatetimeIndex(idx).normalize().tz_localize(None)).last()
     per_day = per_day[per_day.index <= pd.Timestamp(until)]
@@ -390,7 +390,7 @@ def fill_recent_closes(daily, intraday, until):
     bad = [d for d in common if per_day[d] > 0 and abs(out[d] / per_day[d] - 1) > BAD_CLOSE]
     for d in bad:
         out[d] = per_day[d]
-    extra = per_day[per_day.index > (last if last is not None else pd.Timestamp.min)]
+    extra = per_day[(per_day.index > first) & ~per_day.index.isin(out.index)]
     return pd.concat([out, extra]).sort_index() if len(extra) else out
 
 
@@ -404,6 +404,19 @@ def fix_pence_glitches(s):
     s[ratio < 0.05] *= 100
     s[ratio > 20] /= 100
     return s
+
+
+SPIKE = 0.10   # a one-day jump this large that fully reverses the next day is a bad print for a broad index fund
+
+
+def drop_spikes(s):
+    """Drop single fund closes more than 10% above (or below) BOTH neighbours when the neighbours are within 5% of
+    each other. Yahoo never corrected EQQQ 669.54 on 2026-12-18, and intraday prices only reach back 60 days."""
+    s = s.dropna()
+    before, after = s / s.shift(1) - 1, s / s.shift(-1) - 1
+    calm = (s.shift(-1) / s.shift(1) - 1).abs() < 0.05
+    bad = calm & (((before > SPIKE) & (after > SPIKE)) | ((before < -SPIKE) & (after < -SPIKE)))
+    return s[~bad]
 
 
 def price_doc(pid, ticker, currency, kind, s, ndp=4):
@@ -930,7 +943,7 @@ def scan(out, db=None, years=2, today=None, trigger_id=None, next_check=NEXT_CHE
                 daily = fill_recent_closes(daily, ih['Close'] if len(ih) else None, lse_cut)
             except Exception as e:  # noqa: BLE001 - a fallback; the daily data still stands
                 errors.append(f'Yahoo Finance: intraday {sym} for the latest close failed ({e.__class__.__name__})')
-        fund_px[fid] = fix_pence_glitches(daily) * scale
+        fund_px[fid] = drop_spikes(fix_pence_glitches(daily)) * scale
         docs[fid] = price_doc(fid, sym, 'GBP', 'index', fund_px[fid])
     h, _ = fetch(FX_SYMBOL, start, fx_cut)
     fx_px = h['Close'] if len(h) else None

@@ -14,6 +14,12 @@ import live_spinoffs as ls  # noqa: E402
 import nyse_calendar as nc  # noqa: E402
 import spinoff_tracker as st  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _no_live_intraday(monkeypatch):
+    """Tests use invented prices, so never compare them with real intraday prices from Yahoo."""
+    monkeypatch.setattr(st, 'yf_intraday', lambda symbol: pd.DataFrame())
+
 def D(x):
     return x if isinstance(x, date) else date.fromisoformat(x)
 
@@ -999,3 +1005,23 @@ def test_fill_recent_closes_replaces_a_wrong_daily_close():
     out = fill_recent_closes(daily, pd.Series([52013.0, 52876.0], index=idx), '2026-12-18')
     assert out['2026-12-18'] == 52876.0          # the bad close is replaced
     assert out['2026-12-17'] == 52055.0          # within 3%: the daily close stays
+
+
+def test_drop_spikes_removes_a_bad_print_but_keeps_real_moves():
+    import pandas as pd
+    import spinoff_tracker as tr
+    d = pd.bdate_range('2026-12-15', periods=6)
+    bad = pd.Series([495.3, 495.8, 520.6, 669.5, 530.3, 523.3], index=d)
+    assert list(tr.drop_spikes(bad).index) == [x for x in d if x != d[3]]
+    crash = pd.Series([500.0, 498, 440, 435, 430, 445], index=d)   # a real fall that stays down
+    assert len(tr.drop_spikes(crash)) == 6
+    assert len(tr.drop_spikes(bad.iloc[:4])) == 4                  # the newest day has no next day to compare with
+
+
+def test_fill_recent_closes_fills_a_skipped_day():
+    import pandas as pd
+    import spinoff_tracker as tr
+    d = pd.to_datetime(['2026-12-17', '2026-12-21'])
+    ih = pd.Series([108.6, 110.64, 111.3], index=pd.to_datetime(['2026-12-17 16:00', '2026-12-18 16:00', '2026-12-21 16:00']))
+    out = tr.fill_recent_closes(pd.Series([108.7, 111.28], index=d), ih, '2026-12-29')
+    assert out.round(2).tolist() == [108.7, 110.64, 111.28]
